@@ -1,0 +1,123 @@
+# 📊 Filings Analyst
+
+[![tests](https://github.com/sweeney-007/filings-analyst/actions/workflows/tests.yml/badge.svg)](https://github.com/sweeney-007/filings-analyst/actions/workflows/tests.yml)
+
+**An LLM agent that answers questions about companies' annual reports
+(SEC Form 10-K), with cited sources, live market data and a built-in
+fact-check.** Built with LangGraph and LangChain, with the error handling,
+tests and deployment setup of a production service.
+
+> *"Compare Apple's and NVIDIA's R&D spending and how fast each grew."*
+> → plans one sub-question per company → searches both filings → computes
+> growth with a calculator tool → answers with citations like `[NVDA-3284af48]`
+> → a verifier checks every claim against the sources before replying.
+
+## Features
+
+- **Agent as a LangGraph state machine**: guardrails → planner → tool-calling
+  agent ⇄ tools → fact-check verifier, each a testable node
+  ([architecture](docs/ARCHITECTURE.md))
+- **Complex RAG**: company filters from the planner, hybrid BM25 + vector
+  search, Reciprocal Rank Fusion, LLM relevance grading, corrective
+  query rewriting, question decomposition, cited answers
+- **Tool calling**: filing search, safe calculator (no `eval`), live stock
+  quotes, official SEC EDGAR XBRL figures
+- **Error handling**: typed errors with codes, retries only for transient
+  failures, fallback models, tool errors the agent can recover from, graceful
+  degradation of optional steps, step limits, user-safe messages
+- **Any LLM provider**: Groq, Gemini, OpenAI, Anthropic or local Ollama,
+  switched with one setting
+- **Production API**: FastAPI with streaming (server-sent events), request
+  ids, rate limiting, health/readiness checks, JSON logs, optional LangSmith
+  tracing
+- **Chat UI**: Streamlit, showing sources, tool steps and the fact-check result
+- **Tested without API keys**: 41 tests drive every graph path with a
+  scripted fake LLM, run in CI in seconds
+- **Measured**: offline retrieval benchmark plus an LLM-judged answer
+  benchmark
+
+## Data
+
+[`virattt/financial-qa-10K`](https://huggingface.co/datasets/virattt/financial-qa-10K)
+on Hugging Face: 7,000 question/answer pairs from 2023 10-K filings of 69 US
+companies (NVIDIA, Apple, Tesla, J&J, Costco...). The 6,761 unique filing
+passages form the knowledge base. 300 held-out questions are used for
+evaluation.
+
+## Results
+
+Retrieval, 300 held-out questions (no LLM needed, `scripts/eval_retrieval.py`):
+
+| retriever | company filter | hit@1 | hit@5 | hit@10 |
+|---|---|---|---|---|
+| keyword (BM25) | no | 0.650 | 0.813 | 0.863 |
+| vector (Model2Vec) | no | 0.537 | 0.770 | 0.820 |
+| hybrid (RRF) | no | 0.627 | 0.807 | 0.873 |
+| **hybrid (RRF)** | **yes** | **0.733** | **0.933** | **0.953** |
+
+Takeaways: naming the company (which the planner does) is the biggest win.
+On 10-K language, keyword search beats lightweight embeddings, and hybrid
+search is the safe default. Full table: [docs/results/retrieval.md](docs/results/retrieval.md).
+
+End-to-end answer accuracy (LLM judge): run `scripts/eval_answers.py` with
+an API key. *(Result to be added.)*
+
+## Quickstart
+
+Needs Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/sweeney-007/filings-analyst.git && cd filings-analyst
+uv sync
+cp .env.example .env               # add a free GROQ_API_KEY from console.groq.com
+uv run python scripts/ingest.py    # downloads the dataset, builds data/
+uv run streamlit run ui/app.py     # chat UI
+```
+
+API:
+
+```bash
+uv run fastapi dev analyst/api.py
+curl -s localhost:8000/v1/ask -H 'content-type: application/json' \
+  -d '{"question": "What are NVIDIA'"'"'s main supply chain risks?"}'
+```
+
+Tests and benchmarks:
+
+```bash
+uv run pytest -q
+uv run python scripts/eval_retrieval.py
+uv run python scripts/eval_answers.py --n 30
+```
+
+## Deployment
+
+The `Dockerfile` builds the knowledge base and caches the embedding model at
+build time, runs as a non-root user and serves the Streamlit UI on port 7860
+(`fastapi run analyst/api.py` for the API instead). Set `GROQ_API_KEY` as a
+secret. The API has `/health` and `/ready` endpoints.
+
+## Project layout
+
+```
+analyst/
+  config.py      settings from env / .env
+  errors.py      typed errors and provider-error classification
+  llm.py         any-provider model factory: retries, fallbacks
+  retrieval.py   BM25 + Qdrant hybrid search, RRF
+  rag.py         corrective RAG: grade, rewrite, retry
+  tools.py       search, calculator, stock quote, SEC EDGAR
+  graph.py       LangGraph agent: guard, plan, agent, tools, verify
+  service.py     one entry point for API and UI; streaming
+  api.py         FastAPI app
+ui/app.py        Streamlit chat
+scripts/         ingest, retrieval eval, answer eval
+tests/           41 tests with a scripted fake LLM
+docs/            architecture, results
+```
+
+*Information only, not investment advice.*
+
+## License
+
+MIT
