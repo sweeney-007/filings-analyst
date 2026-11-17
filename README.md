@@ -12,6 +12,36 @@ tests and deployment setup of a production service.
 > growth with a calculator tool → answers with citations like `[NVDA-3284af48]`
 > → a verifier checks every claim against the sources before replying.
 
+## Why this matters
+
+Annual reports are where public companies state their numbers and risks,
+and they run to hundreds of pages. LLMs promise to make them easy to
+question, but in finance a confident wrong number is worse than no answer.
+[FinanceBench](https://arxiv.org/abs/2311.11944) found that GPT-4-Turbo
+with a standard retrieval setup answered incorrectly or refused on 81% of
+questions about public filings. This project shows the engineering that
+narrows that gap: retrieval that finds the right company's passage, tools
+for arithmetic and official figures instead of the model's memory, a
+citation on every claim, and a separate step that checks each claim
+against the sources before the answer is shown.
+
+It follows recent work on retrieval and agents:
+
+- **Retrieval-augmented generation** ([Lewis et al.](https://arxiv.org/abs/2005.11401))
+  with the self-correcting variants that grade retrieved passages and
+  retry with a rewritten query ([Corrective RAG](https://arxiv.org/abs/2401.15884),
+  [Self-RAG](https://arxiv.org/abs/2310.11511)).
+- **Tool-using agents** that interleave reasoning with actions
+  ([ReAct](https://arxiv.org/abs/2210.03629)), here as an explicit
+  LangGraph state machine so every step can be tested and every failure has
+  a defined recovery path.
+- **Verification before answering:** a fact-check pass over the draft, the
+  same idea as checking generated code against tests, applied to text.
+- **Measured, not assumed:** on this dataset, filtering by company mattered
+  more than the choice of retriever (hit@5 0.81 to 0.93), and plain keyword
+  search beat small embedding models, a reminder to benchmark retrieval on
+  your own documents.
+
 ## Features
 
 - **Agent as a LangGraph state machine**: guardrails → planner → tool-calling
