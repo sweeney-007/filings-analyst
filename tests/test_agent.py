@@ -28,6 +28,7 @@ def test_happy_path_search_cite_verify(make_service, script):
     assert out.steps[0] == {"type": "tool_call", "tool": "search_filings",
                             "args": {"query": "data center revenue growth", "tickers": ["NVDA"]}}
     assert out.verdict["supported"] is True and out.error is None
+    assert script.tool_choices == ["search_filings", None]  # the first step must search
 
 
 def test_corrective_rag_rewrites_when_nothing_relevant(make_service, script):
@@ -116,6 +117,43 @@ def test_unsupported_answer_gets_one_revision(make_service, script):
     assert out.answer == "R&D expenses were $8.68 billion [NVDA-2]."
     assert out.verdict["supported"] is True
     assert script.calls["Verdict"] == 2
+
+
+def test_answer_from_memory_is_sent_back(make_service, script):
+    svc = make_service()
+    script.structured["Plan"].append(plan())
+    script.agent += [
+        AIMessage("R&D was $50 billion [NVDA-3284af48]."),        # from memory, with an invented id
+        tool_call("search_filings", {"query": "R&D", "tickers": ["NVDA"]}),
+        AIMessage("R&D expenses were $8.68 billion [NVDA-2]."),
+    ]
+    script.structured["Relevant"].append(Relevant(relevant_ids=["NVDA-2"]))
+    script.structured["Verdict"].append(Verdict(supported=True))
+    out = svc.ask("NVIDIA R&D spend?")
+    assert out.answer == "R&D expenses were $8.68 billion [NVDA-2]."
+    assert out.verdict["supported"] is True
+
+
+def test_made_up_citation_is_flagged_without_an_llm(make_service, script):
+    svc = make_service()
+    script.structured["Plan"].append(plan())
+    script.agent += [
+        tool_call("search_filings", {"query": "R&D", "tickers": ["NVDA"]}),
+        AIMessage("R&D was $8.68 billion [NVDA-2, NVDA-99]."),
+        AIMessage("R&D was $8.68 billion [NVDA-99]."),             # still wrong after feedback
+    ]
+    script.structured["Relevant"].append(Relevant(relevant_ids=["NVDA-2"]))
+    out = svc.ask("NVIDIA R&D spend?")
+    assert out.verdict["supported"] is False and "NVDA-99" in out.verdict["issues"][0]
+    assert script.calls["Verdict"] == 0
+
+
+def test_clarifying_reply_is_allowed(make_service, script):
+    svc = make_service()
+    script.structured["Plan"].append(plan(tickers=()))
+    script.agent += [AIMessage("Which company do you mean?"), AIMessage("Which company do you mean?")]
+    out = svc.ask("How much were restructuring costs?")
+    assert out.answer == "Which company do you mean?" and out.verdict["supported"] is None
 
 
 def test_primary_model_failure_falls_back(make_service, script):
