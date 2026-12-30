@@ -78,6 +78,7 @@ class LLMProvider:
         self,
         tools: Optional[Sequence[Any]] = None,
         schema: Optional[Type[BaseModel]] = None,
+        tool_choice: Optional[str] = None,
     ) -> Runnable:
         chain: List[Runnable] = []
         errors = []
@@ -89,7 +90,7 @@ class LLMProvider:
                 log.warning("skipping model %s: %s", name, exc.detail)
                 continue
             if tools:
-                m = m.bind_tools(tools)
+                m = m.bind_tools(tools, **({"tool_choice": tool_choice} if tool_choice else {}))
             if schema is not None:
                 m = m.with_structured_output(schema)
             m = m.with_retry(

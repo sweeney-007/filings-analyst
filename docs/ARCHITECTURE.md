@@ -34,7 +34,7 @@
 | `refuse` | Polite out-of-scope reply | — |
 | `agent` | Tool-calling LLM with plan and citation rules in its system prompt | Provider error → classified (rate limit / config / unavailable) → `error` node |
 | `tools` | LangGraph `ToolNode` runs the tool calls | Tool errors go back to the agent as messages, so it can recover |
-| `verify` | LLM checks every claim against the tool outputs | One revision round if unsupported; skipped if the verifier fails |
+| `verify` | Code checks that the answer cites passages and that a search returned each one; then an LLM checks the claims against the tool outputs | One revision round if unsupported; skipped if the verifier fails |
 | `error` | Turns the stored error into the final message | — |
 
 ## Complex RAG (`search_filings`)

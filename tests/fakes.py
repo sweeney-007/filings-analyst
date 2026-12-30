@@ -19,6 +19,7 @@ class Script:
     def __init__(self):
         self.agent: List[Any] = []
         self.structured = defaultdict(list)
+        self.tool_choices: List[Any] = []  # what each agent call was forced to use
         self.calls = defaultdict(int)  # how often each purpose was called
 
     @staticmethod
@@ -46,8 +47,12 @@ class ScriptedChatModel(BaseChatModel):
             msg = AIMessage(msg)
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
-    def bind_tools(self, tools, **kwargs):
-        return self
+    def bind_tools(self, tools, tool_choice=None, **kwargs):
+        def run(messages):
+            self.script.tool_choices.append(tool_choice)
+            return self.invoke(messages)
+
+        return RunnableLambda(run)
 
     def with_structured_output(self, schema, **kwargs):
         name = schema.__name__

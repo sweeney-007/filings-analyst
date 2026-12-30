@@ -38,6 +38,7 @@ from .log import get_logger
 log = get_logger(__name__)
 
 FACT_CHECKER = "fact_checker"
+_CITED_ID = re.compile(r"\b[A-Z][A-Z.\-]*-[0-9a-f]+\b")
 
 
 # --------------------------------------------------------------------- #
@@ -101,6 +102,15 @@ def current_turn(messages: Sequence[AnyMessage]) -> List[AnyMessage]:
     return list(messages)
 
 
+def cited_ids(answer: str) -> List[str]:
+    """Passage ids inside square brackets, e.g. [NVDA-3284af48] or [NVDA-1, NVDA-2]."""
+    return [i for group in re.findall(r"\[([^\]]+)\]", answer) for i in _CITED_ID.findall(group)]
+
+
+def needs_filings(state: AgentState) -> bool:
+    return (state.get("plan") or {}).get("intent") in ("filings", "mixed")
+
+
 def tool_error_handler(exc: Exception) -> str:
     """Turn any tool failure into a message the agent can act on."""
     if isinstance(exc, ToolException):
@@ -122,6 +132,8 @@ def build_graph(
 ):
     planner = llm.build(schema=Plan)
     agent_llm = llm.build(tools=tools)
+    # Models sometimes answer from memory, so the first step on a filings question must be a search.
+    search_first_llm = llm.build(tools=tools, tool_choice="search_filings")
     verifier = llm.build(schema=Verdict) if settings.verify_answers else None
     tickers_text = ", ".join(known_tickers)
 
@@ -156,8 +168,10 @@ def build_graph(
             intent=p.get("intent", "filings"),
             tickers=", ".join(p.get("tickers", [])) or "not identified",
             sub_questions=json.dumps(p.get("sub_questions", []))))
+        searched = any(isinstance(m, ToolMessage) for m in current_turn(state["messages"]))
+        model = search_first_llm if needs_filings(state) and not searched else agent_llm
         try:
-            ai = agent_llm.invoke([system, *state["messages"]])
+            ai = model.invoke([system, *state["messages"]])
         except Exception as exc:
             err = classify_llm_exception(exc)
             log.error("agent LLM call failed: %s (%s)", err.code, err.detail)
@@ -168,8 +182,24 @@ def build_graph(
         turn = current_turn(state["messages"])
         answer = turn[-1].content if turn and isinstance(turn[-1], AIMessage) else ""
         sources = "\n\n".join(str(m.content) for m in turn if isinstance(m, ToolMessage))
+        attempts = state.get("verify_attempts", 0)
+
+        def revise(issues: List[str]) -> dict:
+            log.info("answer not supported, asking for revision: %s", issues)
+            feedback = HumanMessage(prompts.VERIFY_FEEDBACK.format(issues="; ".join(issues)), name=FACT_CHECKER)
+            return {"messages": [feedback], "verify_attempts": attempts + 1,
+                    "verdict": {"supported": False, "issues": issues}}
+
+        # Checks that need no LLM: are the cited passages real, and are there any?
+        ids = set(cited_ids(str(answer)))
+        made_up = sorted(i for i in ids if f"[{i}]" not in sources)
+        if made_up:
+            issues = [f"cited passages that no search returned: {', '.join(made_up)}"]
+            return revise(issues) if attempts < 1 else {"verdict": {"supported": False, "issues": issues}}
+        if not ids and needs_filings(state) and attempts < 1:
+            return revise(["no passage id is cited. Cite the passages you used, or say what the filings don't contain"])
         if not sources:
-            # No tools used: nothing to check against (e.g. a clarifying reply).
+            # Nothing to check against (e.g. a clarifying reply).
             return {"verdict": {"supported": None, "issues": ["no sources used"]}}
         try:
             v: Verdict = verifier.invoke(prompts.VERIFIER.format(
@@ -177,11 +207,8 @@ def build_graph(
         except Exception as exc:
             log.warning("verifier failed, skipping check: %s", exc)
             return {"verdict": {"supported": None, "issues": ["verification unavailable"]}}
-        attempts = state.get("verify_attempts", 0)
         if not v.supported and attempts < 1:
-            log.info("answer not supported, asking for revision: %s", v.issues)
-            feedback = HumanMessage(prompts.VERIFY_FEEDBACK.format(issues="; ".join(v.issues)), name=FACT_CHECKER)
-            return {"messages": [feedback], "verify_attempts": attempts + 1, "verdict": v.model_dump()}
+            return revise(v.issues)
         return {"verdict": v.model_dump()}
 
     def error(state: AgentState) -> dict:

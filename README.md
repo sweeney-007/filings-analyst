@@ -10,7 +10,7 @@ tests and deployment setup of a production service.
 > *"Compare Apple's and NVIDIA's R&D spending and how fast each grew."*
 > → plans one sub-question per company → searches both filings → computes
 > growth with a calculator tool → answers with citations like `[NVDA-3284af48]`
-> → a verifier checks every claim against the sources before replying.
+> → code checks the citations are real and a second LLM pass checks the claims.
 
 ## Why this matters
 
@@ -21,9 +21,9 @@ question, but in finance a confident wrong number is worse than no answer.
 with a standard retrieval setup answered incorrectly or refused on 81% of
 questions about public filings. This project shows the engineering that
 narrows that gap: retrieval that finds the right company's passage, tools
-for arithmetic and official figures instead of the model's memory, a
-citation on every claim, and a separate step that checks each claim
-against the sources before the answer is shown.
+for arithmetic and official figures instead of the model's memory,
+citations that code checks against the search results, and a separate
+fact-check pass before the answer is shown.
 
 It follows recent work on retrieval and agents:
 
@@ -61,7 +61,7 @@ It follows recent work on retrieval and agents:
   ids, rate limiting, health/readiness checks, JSON logs, optional LangSmith
   tracing
 - **Chat UI**: Streamlit, showing sources, tool steps and the fact-check result
-- **Tested without API keys**: 41 tests drive every graph path with a
+- **Tested without API keys**: 44 tests drive every graph path with a
   scripted fake LLM, run in CI in seconds
 - **Measured**: offline retrieval benchmark plus an LLM-judged answer
   benchmark
@@ -89,8 +89,21 @@ Takeaways: naming the company (which the planner does) is the biggest win.
 On 10-K language, keyword search beats lightweight embeddings, and hybrid
 search is the safe default. Full table: [docs/results/retrieval.md](docs/results/retrieval.md).
 
-End-to-end answer accuracy (LLM judge): run `scripts/eval_answers.py` with
-an API key. *(Result to be added.)*
+End-to-end answers, 270 held-out questions, with an open 14B model (Qwen3-14B) and
+a separate, larger judge model (Mistral Small 24B):
+
+| | correct | with citations |
+|---|---|---|
+| **question names the company** | **90.0%** (95% interval 86% to 93%) | 98.1% |
+| question as written in the dataset, often without the company | 68.1% (62% to 73%) | 90.0% |
+
+Running a real model exposed failures the scripted tests had missed: answers
+written without searching, invented citations and on-topic questions refused.
+Fixing them raised the as-written score from 49.6% to 68.1%; with the company
+named, the change (88.1% to 90.0%) is within the margin of error. The LLM
+fact-check is the weak spot: it approved 23 of the 27 wrong answers, because it
+can't tell when the search missed the right passage. Details:
+[docs/results/answers.md](docs/results/answers.md).
 
 ## Quickstart
 
@@ -117,7 +130,8 @@ Tests and benchmarks:
 ```bash
 uv run pytest -q
 uv run python scripts/eval_retrieval.py
-uv run python scripts/eval_answers.py --n 30
+uv run python scripts/eval_answers.py --n 30 --name-company
+modal run scripts/eval_modal.py --start 30 --n 270 --tag full   # open models on a Modal GPU
 ```
 
 ## Deployment
@@ -142,7 +156,7 @@ analyst/
   api.py         FastAPI app
 ui/app.py        Streamlit chat
 scripts/         ingest, retrieval eval, answer eval
-tests/           41 tests with a scripted fake LLM
+tests/           44 tests with a scripted fake LLM
 docs/            architecture, results
 ```
 
